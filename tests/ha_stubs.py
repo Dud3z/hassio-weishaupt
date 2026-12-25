@@ -101,9 +101,32 @@ class CoordinatorEntity(_Generic):
         self.coordinator = coordinator
         self.coordinator_context = context
 
+    async def async_added_to_hass(self) -> None:
+        """End of the super() chain."""
+
     @property
     def available(self) -> bool:
         return self.coordinator.last_update_success
+
+
+# --- homeassistant.components.sensor ------------------------------------------
+
+
+class SensorEntity:
+    """Sensor entity stand-in."""
+
+
+class RestoreSensor(SensorEntity):
+    """Tests set the state and native value stored before the restart."""
+
+    last_state = None
+    last_sensor_data = None
+
+    async def async_get_last_state(self):
+        return self.last_state
+
+    async def async_get_last_sensor_data(self):
+        return self.last_sensor_data
 
 
 # --- homeassistant.helpers.device_registry -----------------------------------
@@ -249,7 +272,8 @@ def _install() -> None:
     _module("homeassistant.components", package=True)
     _module(
         "homeassistant.components.sensor",
-        SensorEntity=type("SensorEntity", (), {}),
+        SensorEntity=SensorEntity,
+        RestoreSensor=RestoreSensor,
         SensorDeviceClass=_NameEnum(),
         SensorStateClass=_NameEnum(),
     )
@@ -300,7 +324,7 @@ def _install() -> None:
         UnitOfPower=SimpleNamespace(KILO_WATT="kW"),
         UnitOfPressure=SimpleNamespace(BAR="bar"),
         UnitOfTemperature=SimpleNamespace(CELSIUS="°C"),
-        UnitOfTime=SimpleNamespace(HOURS="h"),
+        UnitOfTime=SimpleNamespace(HOURS="h", MILLISECONDS="ms"),
     )
     _module("homeassistant.helpers", package=True)
     _module(

@@ -7,6 +7,7 @@ switch, and a switch that pauses all requests to the device.
 from __future__ import annotations
 
 import logging
+from functools import cached_property
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
@@ -56,14 +57,14 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class WeishauptWarmwasserSwitch(CoordinatorEntity, SwitchEntity):
+class WeishauptWarmwasserSwitch(CoordinatorEntity[WeishauptDataUpdateCoordinator], SwitchEntity):  # type: ignore[override]
     """Warmwasser on/off (Betriebsart Ein/Aus) as a switch."""
 
     _attr_has_entity_name = True
 
     def __init__(
         self,
-        coordinator,
+        coordinator: WeishauptDataUpdateCoordinator,
         sensor_def: WeishauptSensorDefinition,
         entry: ConfigEntry,
     ) -> None:
@@ -74,24 +75,27 @@ class WeishauptWarmwasserSwitch(CoordinatorEntity, SwitchEntity):
         self._attr_unique_id = f"{entry.entry_id}_{sensor_def.key}"
         self._attr_translation_key = sensor_def.key
 
-    @property
+    @cached_property
     def device_info(self) -> DeviceInfo:
         """Return device info so the entity is attached to the correct device."""
         group = self._sensor_def.group
-        info = DeviceInfo(
+        if group is WeishauptDeviceGroup.SG:
+            return DeviceInfo(
+                identifiers={_device_identifier(self._entry.entry_id, group)},
+                name=f"Weishaupt {DEVICE_GROUP_NAMES.get(group, group.value)}",
+                manufacturer="Weishaupt",
+                model=DEVICE_GROUP_MODELS.get(group, "Unknown"),
+            )
+        return DeviceInfo(
             identifiers={_device_identifier(self._entry.entry_id, group)},
             name=f"Weishaupt {DEVICE_GROUP_NAMES.get(group, group.value)}",
             manufacturer="Weishaupt",
             model=DEVICE_GROUP_MODELS.get(group, "Unknown"),
+            via_device_id=_via_device_id(self.hass, self._entry.entry_id),
         )
-        if group is not WeishauptDeviceGroup.SG:
-            via_device_id = _via_device_id(self.hass, self._entry.entry_id)
-            if via_device_id is not None:
-                info["via_device_id"] = via_device_id
-        return info
 
     @property
-    def is_on(self) -> bool | None:
+    def is_on(self) -> bool | None:  # type: ignore[override]
         """Return True for Ein, False for Aus, None for any other value."""
         data = (self.coordinator.data or {}).get(self._sensor_def.key)
         if not data:

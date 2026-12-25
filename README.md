@@ -65,6 +65,8 @@ Under **Configure** you can also set a maintenance interval (months) and the dat
 The integration provides sensors across these device groups:
 
 ### Systemgerät (SG) — Modbus 100-155
+- Heizkurvensteilheit HK1 (read-only, `0x254B`)
+- Heizkurve Parallelverschiebung HK1 (read-only, `0x25AD`, 0.1 K)
 - Betriebsart HK1 (Vorgabe / aktuell)
 - So/Wi Umschaltung, Status HK1
 - Raumsolltemperaturen (Komfort / Normal / Absenk / aktuell)
@@ -91,6 +93,39 @@ The integration provides sensors across these device groups:
 - Anlagendruck niedrig (binary sensor, *problem*): on below the threshold set under **Configure** (default 1.0 bar)
 - Wärmeleistung VPT
 - Tageswärmemenge Vortag (Gesamt / Heizen / Warmwasser)
+- Wärmemenge kumuliert (Gesamt / Heizbetrieb / Warmwasser) for the Energy dashboard
+- Brennerstarts, Brennerbetriebsstunden, Zeit bis Wartung, Wartungsintervall
+- Gebläsedrehzahl, Gebläse-Ansteuersignal, Brenner-Sollleistung, interne Pumpe (elektrische Leistung, min/max)
+- Further boiler and pump settings as raw values (Rohwert) where the scaling is unverified
+
+
+### Additional read-only HK1 settings (hardware-validated)
+
+These 10 HK1 values were read on a Weishaupt WTC-GW 15-B and compared with
+controller settings. The two heating-curve sensors are contributed separately
+in [PR #21](https://github.com/kraiz/hassio-weishaupt/pull/21).
+
+| Setting | OX | Observed value |
+|---|---|---|
+| Flow heating limit | `0x25C7` | 8.0 °C (A-B-A verified) |
+| Outdoor frost threshold | `0x2554` | 0.0 °C |
+| Heating optimization | `0x25A3` | Off (`0`) |
+| Building construction | `0x256E` | Light (`2`) |
+| Minimum flow target | `0x251B` | 15.0 °C |
+| Maximum flow target | `0x251C` | 80.0 °C |
+| Summer/winter switching threshold | `0x257B` | 16.0 °C |
+| Outdoor level raise | `0x2581` | Off (−20.0 °C raw, shown as unavailable) |
+| Domestic hot water priority | `0x2537` | Vorrang (`0`) |
+| Room-target heating limit | `0x257C` | Ein (`1`) |
+
+**Protocol quirk:** `0x251B`, `0x251C` and `0x257B` require GET requests
+with `VS=1` and respond with `VS=2`. Their definitions use `request_vs=1`
+while `vs=2` keeps the expected response size. Responses for these overrides
+are checked against the full register address and response length.
+
+All new sensors are read-only. Mappings for enum values not observed on the
+reference installation and compatibility with other firmware remain unverified.
+No heating-system settings were changed through CanApiJson during validation.
 
 ### Heizkreis 2 (HK2 / EM-HK) — Modbus 1030-1046
 
@@ -125,7 +160,7 @@ This integration uses the Weishaupt CanApiJson protocol — a CAN bus-like proto
 
 Based on research from [BorgNumberOne/Weishaupt_CanApiJson](https://github.com/BorgNumberOne/Weishaupt_CanApiJson).
 
-Reads are batched at up to 6 VG frames per request with a minimum ~300ms gap enforced between requests, since larger/faster batches have been observed to cause intermittent `CMD_ERROR` responses on some hardware.
+Reads are batched at up to 6 VG frames per request with a minimum ~300ms gap enforced between requests, since larger/faster batches have been observed to cause intermittent `CMD_ERROR` responses on some hardware. If the device answers only the first frames of a request, the batch size shrinks to that number, the registers cut off are read again on the next poll, and the size grows back by one after 10 clean polls.
 
 Each register is read no more often than the update class Weishaupt assigns it in its register table: every 30 s (temperatures, burner phase, output), 60 s (setpoints, operating modes, pressure) or 10 min (daily and total counters). The scan interval sets how often the integration checks which registers are due; values of registers that are not due are kept. Registers behind disabled entities are not read at all, so disabling entities you don't need reduces the load on the device.
 

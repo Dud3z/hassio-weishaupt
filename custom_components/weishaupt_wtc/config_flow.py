@@ -6,7 +6,10 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-import voluptuous as vol
+try:
+    import probatio as vol  # Home Assistant 2026.11 and later
+except ImportError:
+    import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry,

@@ -22,6 +22,89 @@ fake_device_registry = ha_stubs.fake_device_registry
 class SensorDefinitionTests(unittest.TestCase):
     """Test register metadata used to poll sensor values."""
 
+    def test_previous_day_heat_sensors_use_total_state_class(self) -> None:
+        """Previous-day energy values are valid totals for long-term statistics."""
+        keys = {
+            "wtc_tageswaermemenge_vortag_gesamt",
+            "wtc_tageswaermemenge_vortag_heizen",
+            "wtc_tageswaermemenge_vortag_ww",
+        }
+
+        for definition in sensors.ALL_SENSORS:
+            if definition.key in keys:
+                self.assertEqual(
+                    definition.state_class,
+                    sensors.SensorStateClass.TOTAL,
+                )
+                keys.remove(definition.key)
+
+        self.assertEqual(keys, set())
+
+    def test_hk1_heating_curve_registers(self) -> None:
+        """Both HK1 curve settings use hardware-validated registers."""
+        expected = {
+            "sg_heizkurvensteilheit_hk1": (0x254B, None),
+            "sg_heizkurve_parallelverschiebung_hk1": (0x25AD, "K"),
+        }
+
+        for key, (object_index, unit) in expected.items():
+            matches = [
+                definition
+                for definition in sensors.SG_SENSORS
+                if definition.key == key
+            ]
+            self.assertEqual(len(matches), 1)
+            definition = matches[0]
+
+            self.assertEqual(
+                (
+                    definition.mi,
+                    definition.mx,
+                    definition.ox,
+                    definition.os,
+                    definition.vs,
+                ),
+                (0x02, 0x00, object_index, 0x02, 2),
+            )
+            self.assertEqual(
+                definition.group,
+                sensors.WeishauptDeviceGroup.SG,
+            )
+            self.assertEqual(definition.scale, 0.1)
+            self.assertEqual(definition.unit, unit)
+            self.assertTrue(definition.poll)
+
+            for raw, expected_value in (
+                (85, 8.5),
+                (90, 9.0),
+                (80, 8.0),
+            ):
+                entity = sensor.WeishauptSensorEntity(
+                    coordinator=SimpleNamespace(
+                        data={key: {"value_int": raw}}
+                    ),
+                    sensor_def=definition,
+                    entry=SimpleNamespace(entry_id="entry-123"),
+                )
+                self.assertEqual(entity.native_value, expected_value)
+
+        parallel = next(
+            definition
+            for definition in sensors.SG_SENSORS
+            if definition.key == "sg_heizkurve_parallelverschiebung_hk1"
+        )
+        self.assertTrue(parallel.signed)
+
+        # Software decoding only: negative hardware values are unverified.
+        entity = sensor.WeishauptSensorEntity(
+            coordinator=SimpleNamespace(
+                data={parallel.key: {"value_int": 0xFFFB}}
+            ),
+            sensor_def=parallel,
+            entry=SimpleNamespace(entry_id="entry-123"),
+        )
+        self.assertEqual(entity.native_value, -0.5)
+
     def test_hk2_definitions_use_second_module_index(self) -> None:
         """Expose the documented HK2 registers through module index one."""
         self.assertEqual(
@@ -80,6 +163,53 @@ class SensorDefinitionTests(unittest.TestCase):
         )
 
 
+class HK1AdditionalSensorTests(unittest.TestCase):
+    def test_gebaeudebauweise_labels(self) -> None:
+        """Building construction class 1-5 maps to its documented label."""
+        d = next(d for d in sensors.SG_SENSORS if d.key == "sg_gebaeudebauweise_hk1")
+        labels = {1: "sehr leicht", 2: "leicht", 3: "mittel", 4: "schwer", 5: "sehr schwer"}
+        for raw, label in labels.items():
+            with self.subTest(raw=raw):
+                entity = sensor.WeishauptSensorEntity(
+                    coordinator=SimpleNamespace(data={d.key: {"value_int": raw, "value_hex": f"{raw:02x}"}}),
+                    sensor_def=d,
+                    entry=SimpleNamespace(entry_id="test"),
+                )
+                self.assertEqual(entity.native_value, label)
+
+    def test_hardware_validated_hk1_additional_settings(self) -> None:
+        """Validate register metadata and exposed Home Assistant values."""
+        expected = {
+            "sg_vorlaufsolltemperatur_heizgrenze_hk1": (0x25C7, 2, 8.0, 80),
+            "sg_frostschutz_aussentemperatur_hk1": (0x2554, 2, 0.0, 0),
+            "sg_aufheizoptimierung_hk1": (0x25A3, 1, "Aus", 0),
+            "sg_gebaeudebauweise_hk1": (0x256E, 1, "leicht", 2),
+            "sg_vorlaufsolltemperatur_minimal_hk1": (0x251B, 2, 15.0, 150),
+            "sg_vorlaufsolltemperatur_maximal_hk1": (0x251C, 2, 80.0, 800),
+            "sg_sowi_umschalttemperatur_hk1": (0x257B, 2, 16.0, 160),
+            "sg_niveauanhebung_aussentemperatur_hk1": (0x2581, 2, None, 0xFF38),
+            "sg_warmwasserprioritaet_hk1": (0x2537, 1, "Vorrang", 0),
+            "sg_raumsolltemperatur_heizgrenze_hk1": (0x257C, 1, "Ein", 1),
+        }
+        for key, (ox, vs, expected_value, raw) in expected.items():
+            with self.subTest(key=key):
+                matches = [d for d in sensors.SG_SENSORS if d.key == key]
+                self.assertEqual(len(matches), 1)
+                d = matches[0]
+                self.assertEqual((d.mi, d.mx, d.ox, d.os, d.vs),
+                                 (2, 0, ox, 2, vs))
+                self.assertTrue(d.poll)
+                if ox in (0x251B, 0x251C, 0x257B):
+                    self.assertEqual(d.request_vs, 1)
+                entity = sensor.WeishauptSensorEntity(
+                    coordinator=SimpleNamespace(data={key: {
+                        "value_int": raw, "value_hex": f"{raw:0{vs*2}x}"}}),
+                    sensor_def=d,
+                    entry=SimpleNamespace(entry_id="test"),
+                )
+                self.assertEqual(entity.native_value, expected_value)
+
+
 class SensorTimestampTests(unittest.TestCase):
     """Test the consolidated device timestamp entity."""
 
@@ -109,6 +239,99 @@ class SensorTimestampTests(unittest.TestCase):
             entity.native_value,
             datetime(2026, 8, 29, 13, 49, tzinfo=ZoneInfo("Europe/Berlin")),
         )
+
+
+class SensorCounterTests(unittest.TestCase):
+    """Test the burner counter registers confirmed in JS-DE-Tech/hacs-weishaupt-lan."""
+
+    def _definition(self, key: str):
+        return next(d for d in sensors.WTC_SENSORS if d.key == key)
+
+    def test_burner_counter_addresses(self) -> None:
+        """Starts and hours use the confirmed 09/01/2920 and 09/01/2921 addresses."""
+        starts = self._definition("wtc_brennerstarts_gesamt")
+        hours = self._definition("wtc_betriebsstunden_gesamt")
+        self.assertEqual(
+            (starts.mi, starts.mx, starts.ox, starts.os, starts.vs),
+            (0x09, 0x01, 0x2920, 0x00, 2),
+        )
+        self.assertEqual(
+            (hours.mi, hours.mx, hours.ox, hours.os, hours.vs),
+            (0x09, 0x01, 0x2921, 0x00, 2),
+        )
+
+    def test_maintenance_registers_are_diagnostic_and_disabled(self) -> None:
+        """Maintenance hours and interval use 09/01/2641 and 09/01/2642, disabled by default."""
+        remaining = self._definition("wtc_zeit_bis_wartung")
+        interval = self._definition("wtc_wartungsintervall")
+        self.assertEqual(
+            (remaining.mi, remaining.mx, remaining.ox, remaining.os, remaining.vs),
+            (0x09, 0x01, 0x2641, 0x00, 2),
+        )
+        self.assertEqual(
+            (interval.mi, interval.mx, interval.ox, interval.os, interval.vs),
+            (0x09, 0x01, 0x2642, 0x00, 2),
+        )
+        for definition in (remaining, interval):
+            self.assertEqual(definition.entity_category, "diagnostic")
+            self.assertFalse(definition.entity_registry_enabled_default)
+
+    def test_burner_counters_decode_unscaled(self) -> None:
+        """Raw values pass through unscaled: 31261 starts, 5604 hours."""
+        for key, raw in (
+            ("wtc_brennerstarts_gesamt", 31261),
+            ("wtc_betriebsstunden_gesamt", 5604),
+        ):
+            entity = sensor.WeishauptSensorEntity(
+                coordinator=SimpleNamespace(data={key: {"value_int": raw}}),
+                sensor_def=self._definition(key),
+                entry=SimpleNamespace(entry_id="entry-123"),
+            )
+            self.assertEqual(entity.native_value, raw)
+
+
+class CumulativeEnergyTests(unittest.IsolatedAsyncioTestCase):
+    """The running total survives restarts and device outages."""
+
+    SOURCE = "wtc_tageswaermemenge_vortag_gesamt"
+
+    def make(self, raw: int | None):
+        definition = next(
+            d for d in sensors.WTC_SENSORS if d.key == "wtc_waermemenge_gesamt_kumuliert"
+        )
+        entity = sensor.WeishauptCumulativeEnergySensor(
+            coordinator=SimpleNamespace(
+                data={} if raw is None else {self.SOURCE: {"value_int": raw}},
+                last_update_success=raw is not None,
+            ),
+            sensor_def=definition,
+            entry=SimpleNamespace(entry_id="entry-123"),
+        )
+        return entity
+
+    async def test_restores_native_value_not_the_displayed_unit(self) -> None:
+        entity = self.make(3850)
+        entity.last_state = SimpleNamespace(state="1.2", attributes={"source_value": 3200})  # MWh
+        entity.last_sensor_data = SimpleNamespace(native_value=1200.0)
+
+        await entity.async_added_to_hass()
+
+        self.assertEqual(entity.native_value, 1238.5)
+
+    async def test_stays_available_while_the_device_does_not_answer(self) -> None:
+        entity = self.make(None)
+        entity.last_state = SimpleNamespace(state="12.5", attributes={"source_value": 3200})
+        entity.last_sensor_data = SimpleNamespace(native_value=12.5)
+
+        await entity.async_added_to_hass()
+
+        self.assertTrue(entity.available)
+        self.assertEqual(entity.native_value, 12.5)
+        self.assertEqual(entity.extra_state_attributes["source_value"], 3200)
+
+    def test_source_register_is_polled_for_it(self) -> None:
+        """Also when the source sensor itself is disabled."""
+        self.assertEqual(self.make(1).coordinator_context, frozenset({self.SOURCE}))
 
 
 class SensorPrecisionTests(unittest.TestCase):

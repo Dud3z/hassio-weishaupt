@@ -4,19 +4,21 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
 import logging
+from functools import cached_property
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -24,6 +26,7 @@ from .const import CONF_MAINTENANCE_INTERVAL, DOMAIN
 from .coordinator import WeishauptDataUpdateCoordinator
 from .health import next_maintenance
 from .parsing import (
+    accumulate_daily_total,
     build_device_time,
     decode_fault_status,
     decode_fault_status_attributes,
@@ -133,8 +136,13 @@ async def async_setup_entry(
         if not _is_group_active(coordinator, sensor_def.group):
             continue
 
+        entity_class = (
+            WeishauptCumulativeEnergySensor
+            if sensor_def.accumulate_from is not None
+            else WeishauptSensorEntity
+        )
         entities.append(
-            WeishauptSensorEntity(
+            entity_class(
                 coordinator=coordinator,
                 sensor_def=sensor_def,
                 entry=entry,
@@ -181,25 +189,27 @@ class WeishauptSensorEntity(
         if sensor_def.entity_registry_enabled_default is not None:
             self._attr_entity_registry_enabled_default = sensor_def.entity_registry_enabled_default
 
-    @property
+    @cached_property
     def device_info(self) -> DeviceInfo:
         """Return device info for this sensor."""
         group = self._sensor_def.group
-        device_info = DeviceInfo(
+        if group is WeishauptDeviceGroup.SG:
+            return DeviceInfo(
+                identifiers={_device_identifier(self._entry.entry_id, group)},
+                name=f"Weishaupt {DEVICE_GROUP_NAMES.get(group, group.value)}",
+                manufacturer="Weishaupt",
+                model=DEVICE_GROUP_MODELS.get(group, "Unknown"),
+            )
+        return DeviceInfo(
             identifiers={_device_identifier(self._entry.entry_id, group)},
             name=f"Weishaupt {DEVICE_GROUP_NAMES.get(group, group.value)}",
             manufacturer="Weishaupt",
             model=DEVICE_GROUP_MODELS.get(group, "Unknown"),
+            via_device_id=_via_device_id(self.hass, self._entry.entry_id),
         )
-        if group is not WeishauptDeviceGroup.SG:
-            via_device_id = _via_device_id(self.hass, self._entry.entry_id)
-            if via_device_id is not None:
-                device_info["via_device_id"] = via_device_id
-
-        return device_info
 
     @property
-    def available(self) -> bool:
+    def available(self) -> bool:  # type: ignore[override]
         """Return True if the sensor data is available."""
         if self._sensor_def.key == "sg_device_time":
             return (
@@ -249,7 +259,7 @@ class WeishauptSensorEntity(
         return sensor_def.state_icons.get(raw_value, sensor_def.icon)
 
     @property
-    def native_value(self) -> Any:
+    def native_value(self) -> Any:  # type: ignore[override]
         """Return the sensor value."""
         if self.coordinator.data is None:
             return None
@@ -285,20 +295,23 @@ class WeishauptSensorEntity(
                 return None
             _, raw_value = extracted
 
-        # Handle common sentinel values that indicate 'not available'
-        # 16-bit: 0x8000 or 0xFFFF, 32-bit: 0x80000000 or 0xFFFFFFFF
-        if value_size == 2 and raw_value in (0x8000, 0xFFFF):
-            return None
-        if value_size == 4 and raw_value in (0x80000000, 0xFFFFFFFF):
+        # Signed values: convert first, so a valid -1 (0xFFFF) is not mistaken
+        # for a sentinel. The most negative value (0x8000 / 0x80000000) means
+        # 'not available'.
+        if sensor_def.signed and value_size in (2, 4):
+            bits = 8 * value_size
+            if raw_value >= 1 << (bits - 1):
+                raw_value -= 1 << bits
+            if raw_value == -(1 << (bits - 1)):
+                return None
+        # Unsigned sentinels: 16-bit 0xFFFF, 32-bit 0xFFFFFFFF
+        elif (value_size == 2 and raw_value in (0x8000, 0xFFFF)) or (
+            value_size == 4 and raw_value in (0x80000000, 0xFFFFFFFF)
+        ):
             return None
 
-        # Handle signed values
-        if sensor_def.signed and value_size == 2:
-            if raw_value > 0x7FFF:
-                raw_value -= 0x10000
-        elif sensor_def.signed and value_size == 4:
-            if raw_value > 0x7FFFFFFF:
-                raw_value -= 0x100000000
+        if raw_value in sensor_def.none_values:
+            return None
 
         if sensor_def.key == "sg_fehler_warnung_status":
             return decode_fault_status(raw_value)
@@ -317,9 +330,9 @@ class WeishauptSensorEntity(
         return raw_value
 
     @property
-    def extra_state_attributes(self) -> dict[str, Any]:
+    def extra_state_attributes(self) -> dict[str, Any]:  # type: ignore[override]
         """Return additional state attributes."""
-        attrs = {
+        attrs: dict[str, Any] = {
             "modbus_register": self._sensor_def.modbus_reg,
             "device_group": self._sensor_def.group.value,
         }
@@ -485,3 +498,87 @@ class WeishauptRequestRateSensor(
     def native_value(self) -> int:
         """Return the number of requests sent in the last hour."""
         return self.coordinator.client.requests_last_hour
+
+
+class WeishauptCumulativeEnergySensor(WeishauptSensorEntity, RestoreSensor):
+    """Running energy total from a daily-value source sensor.
+
+    Only the source sensor is used. Its value changes once a day, and each change adds
+    the new value to the total. The total and the last source value are restored after
+    a restart, so a restart does not count the same day twice. Days when Home Assistant
+    was off are lost, because the device only reports yesterday.
+    """
+
+    def __init__(
+        self,
+        coordinator: WeishauptDataUpdateCoordinator,
+        sensor_def: WeishauptSensorDefinition,
+        entry: ConfigEntry,
+    ) -> None:
+        """Initialize the cumulative sensor."""
+        super().__init__(coordinator=coordinator, sensor_def=sensor_def, entry=entry)
+        self._total = 0.0
+        self._last_source: int | None = None
+
+    def _read_source(self) -> int | None:
+        """Return the raw source value, or None if it is missing or a sentinel."""
+        data = self.coordinator.data
+        if not data:
+            return None
+        item = data.get(self._sensor_def.accumulate_from or "")
+        if not item:
+            return None
+        raw = item.get("value_int")
+        if raw is None or raw in (0x80000000, 0xFFFFFFFF):
+            return None
+        return raw
+
+    def _accumulate(self) -> None:
+        """Add the source value to the total when it has changed."""
+        raw = self._read_source()
+        if raw is None:
+            return
+        self._total, self._last_source = accumulate_daily_total(
+            self._total, self._last_source, raw, self._sensor_def.scale
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the total and the last source value, then catch up."""
+        await super().async_added_to_hass()
+        # The native value, since the state may be in a unit the user chose (e.g. MWh).
+        stored = await self.async_get_last_sensor_data()
+        if stored is not None and stored.native_value is not None:
+            self._total = float(stored.native_value)
+        last = await self.async_get_last_state()
+        if last is not None:
+            source = last.attributes.get("source_value")
+            if isinstance(source, int):
+                self._last_source = source
+        self._accumulate()
+
+    @property
+    def available(self) -> bool:  # type: ignore[override]
+        """Stay available: the total holds while the device does not answer.
+
+        An unavailable state has no attributes, so a restart during a pause
+        would lose source_value.
+        """
+        return True
+
+    @property
+    def native_value(self) -> float:  # type: ignore[override]
+        """Return the running total in kWh."""
+        return round(self._total, 2)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:  # type: ignore[override]
+        """Return the source value used for the next comparison."""
+        attrs: dict[str, Any] = {"source_sensor": self._sensor_def.accumulate_from}
+        attrs["source_value"] = self._last_source
+        return attrs
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Accumulate the new source value and write the state."""
+        self._accumulate()
+        self.async_write_ha_state()
