@@ -6,6 +6,7 @@ Exposes one-shot writable registers as press buttons in Home Assistant.
 from __future__ import annotations
 
 from datetime import datetime
+from functools import cached_property
 import logging
 from zoneinfo import ZoneInfo
 
@@ -56,14 +57,14 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class WeishauptButtonEntity(CoordinatorEntity, ButtonEntity):
+class WeishauptButtonEntity(CoordinatorEntity[WeishauptDataUpdateCoordinator], ButtonEntity):  # type: ignore[override]
     """Representation of a one-shot Weishaupt writable register as a Button."""
 
     _attr_has_entity_name = True
 
     def __init__(
         self,
-        coordinator,
+        coordinator: WeishauptDataUpdateCoordinator,
         sensor_def: WeishauptSensorDefinition,
         entry: ConfigEntry,
     ) -> None:
@@ -75,21 +76,24 @@ class WeishauptButtonEntity(CoordinatorEntity, ButtonEntity):
         self._attr_translation_key = sensor_def.key
         self._attr_icon = sensor_def.icon
 
-    @property
+    @cached_property
     def device_info(self) -> DeviceInfo:
         """Return device info so the entity is attached to the correct device."""
         group = self._sensor_def.group
-        info = DeviceInfo(
+        if group is WeishauptDeviceGroup.SG:
+            return DeviceInfo(
+                identifiers={_device_identifier(self._entry.entry_id, group)},
+                name=f"Weishaupt {DEVICE_GROUP_NAMES.get(group, group.value)}",
+                manufacturer="Weishaupt",
+                model=DEVICE_GROUP_MODELS.get(group, "Unknown"),
+            )
+        return DeviceInfo(
             identifiers={_device_identifier(self._entry.entry_id, group)},
             name=f"Weishaupt {DEVICE_GROUP_NAMES.get(group, group.value)}",
             manufacturer="Weishaupt",
             model=DEVICE_GROUP_MODELS.get(group, "Unknown"),
+            via_device_id=_via_device_id(self.hass, self._entry.entry_id),
         )
-        if group is not WeishauptDeviceGroup.SG:
-            via_device_id = _via_device_id(self.hass, self._entry.entry_id)
-            if via_device_id is not None:
-                info["via_device_id"] = via_device_id
-        return info
 
     async def async_press(self) -> None:
         """Trigger the warm-water push by writing 1 to the register."""

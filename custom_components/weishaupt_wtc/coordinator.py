@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 import logging
 import time
@@ -51,6 +52,23 @@ CLOCK_CHECK_INTERVAL = 600  # seconds
 # lagging the time registers around midnight.
 CLOCK_DRIFT_READINGS = 2
 
+# Data keys for the coordinator's own diagnostics (not device objects).
+KEY_BATCH_SIZE = "int_batch_size"
+KEY_POLL_DURATION = "int_poll_duration"
+
+
+def _read_param(sensor_def: WeishauptSensorDefinition) -> dict[str, Any]:
+    """Return the client's read parameters for a register."""
+    return {
+        "key": sensor_def.key,
+        "mi": sensor_def.mi,
+        "mx": sensor_def.mx,
+        "ox": sensor_def.ox,
+        "os": sensor_def.os,
+        "vs": sensor_def.vs,
+        "request_vs": sensor_def.request_vs,
+    }
+
 
 class WeishauptDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator to manage fetching data from Weishaupt device."""
@@ -85,11 +103,21 @@ class WeishauptDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._on_groups_detected = on_groups_detected
         # When each register was last read (time.monotonic), for its poll_interval.
         self._last_read: dict[str, float] = {}
+        # Registers cut off by a narrowed reply; asked first, once, in the next poll.
+        self._retry: set[str] = set()
+        # A refresh requested during a poll waits for it, then reads what is still due.
+        self._poll_lock = asyncio.Lock()
 
     def invalidate(self, keys: Iterable[str]) -> None:
         """Read these registers on the next refresh, e.g. right after a write."""
         for key in keys:
             self._last_read.pop(key, None)
+            self._retry.discard(key)
+
+    def _mark_unread(self, params: list[dict[str, Any]]) -> None:
+        """Make the registers of a failed poll due again."""
+        for param in params:
+            self._last_read.pop(param["key"], None)
 
     def _wanted_keys(self) -> set[str] | None:
         """Registers the added entities read; None = no entity added yet, read all.
@@ -116,6 +144,11 @@ class WeishauptDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from the Weishaupt device."""
+        async with self._poll_lock:
+            return await self._poll()
+
+    async def _poll(self) -> dict[str, Any]:
+        """Run one poll cycle against the device."""
         self.update_maintenance_issue()
         if self.client.suspended:
             # Paused by the user: keep the last values and send nothing.
@@ -137,6 +170,7 @@ class WeishauptDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         now = time.monotonic()
         wanted = None if detecting else self._wanted_keys()
         params = []
+        retry_params = []
         for sensor_def in sensor_definitions:
             if (
                 self.active_groups is not None
@@ -146,42 +180,36 @@ class WeishauptDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 continue
             if wanted is not None and sensor_def.key not in wanted:
                 continue
-            if not self._is_due(sensor_def, now):
-                continue
-            params.append(
-                {
-                    "key": sensor_def.key,
-                    "mi": sensor_def.mi,
-                    "mx": sensor_def.mx,
-                    "ox": sensor_def.ox,
-                    "os": sensor_def.os,
-                    "vs": sensor_def.vs,
-                }
-            )
+            if sensor_def.key in self._retry:
+                retry_params.append(_read_param(sensor_def))
+            elif self._is_due(sensor_def, now):
+                params.append(_read_param(sensor_def))
 
         if self._clock_check_due(now):
-            requested = {param["key"] for param in params}
+            requested = {param["key"] for param in params + retry_params}
             for sensor_def in POLLED_SENSORS:
                 if sensor_def.key in DEVICE_TIME_KEYS and sensor_def.key not in requested:
-                    params.append(
-                        {
-                            "key": sensor_def.key,
-                            "mi": sensor_def.mi,
-                            "mx": sensor_def.mx,
-                            "ox": sensor_def.ox,
-                            "os": sensor_def.os,
-                            "vs": sensor_def.vs,
-                        }
-                    )
+                    params.append(_read_param(sensor_def))
 
         if not params:
+            # Retries wait for company: errors alone would look like a locked device.
             return dict(self.data or {})
+        # First in the request, so a repeated error means the register is not supported.
+        params = retry_params + params
+        retried = {param["key"] for param in retry_params}
 
+        # Marked before the request, so an invalidate() while it runs is kept.
+        for param in params:
+            self._last_read[param["key"]] = now
         try:
-            results, answered = await self.client.read_parameters_with_status(params)
+            results, answered = await self.client.read_parameters_with_status(
+                params, adapt_batch_size=not detecting
+            )
         except WeishauptAuthError as err:
+            self._mark_unread(params)
             raise ConfigEntryAuthFailed(str(err)) from err  # HA asks for new credentials
         except WeishauptApiError as err:
+            self._mark_unread(params)
             self._track_unresponsive(failed=True)
             # Next poll once the client's backoff pause is over, not every scan interval.
             self.update_interval = max(
@@ -198,11 +226,15 @@ class WeishauptDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # Keep the values of registers that were not due; drop those that were
         # read but returned nothing, so their entities show unknown, not stale.
+        # Registers cut off by a narrowed reply keep their value for one retry.
+        self._retry = set(self.client.narrowed_keys) - retried
         data = dict(self.data or {})
         for param in params:
-            self._last_read[param["key"]] = now
-            data.pop(param["key"], None)
+            if param["key"] not in self._retry:
+                data.pop(param["key"], None)
         data.update(results)
+        data[KEY_BATCH_SIZE] = {"value_int": self.client.batch_size}
+        data[KEY_POLL_DURATION] = {"value_int": round((time.monotonic() - now) * 1000)}
         if FAULT_BLOCK_KEY in results:
             self._update_fault_issue(results)
         if self.config_entry is not None and all(key in results for key in DEVICE_TIME_KEYS):

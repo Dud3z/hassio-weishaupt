@@ -25,7 +25,7 @@ health = ha_stubs.load("health")
 button = ha_stubs.load("button")
 try:
     config_flow = ha_stubs.load("config_flow")
-except ModuleNotFoundError:  # voluptuous is not installed
+except ModuleNotFoundError:  # probatio is not installed
     config_flow = None
 
 ENTRY_DATA = {
@@ -133,7 +133,7 @@ class DiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         )
 
 
-@unittest.skipIf(config_flow is None, "voluptuous is not installed")
+@unittest.skipIf(config_flow is None, "probatio is not installed")
 class ReauthFlowTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.flow = config_flow.WeishauptWemConfigFlow()
@@ -172,7 +172,7 @@ def make_flow(**entries):
     return flow
 
 
-@unittest.skipIf(config_flow is None, "voluptuous is not installed")
+@unittest.skipIf(config_flow is None, "probatio is not installed")
 class ReconfigureFlowTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.entry = ha_stubs.ConfigEntry({**ENTRY_DATA, "detected_groups": ["hk"]})
@@ -225,7 +225,7 @@ class ReconfigureFlowTests(unittest.IsolatedAsyncioTestCase):
             )
 
 
-@unittest.skipIf(config_flow is None, "voluptuous is not installed")
+@unittest.skipIf(config_flow is None, "probatio is not installed")
 class DhcpDiscoveryTests(unittest.IsolatedAsyncioTestCase):
     def discovery(self):
         return SimpleNamespace(ip="192.168.1.60", hostname="wem-sg", macaddress="aabbccddeeff")
@@ -252,7 +252,7 @@ class DhcpDiscoveryTests(unittest.IsolatedAsyncioTestCase):
                 await flow.async_step_dhcp(self.discovery())
 
 
-@unittest.skipIf(config_flow is None, "voluptuous is not installed")
+@unittest.skipIf(config_flow is None, "probatio is not installed")
 class OptionsFlowTests(unittest.IsolatedAsyncioTestCase):
     def make(self, options: dict) -> config_flow.WeishauptOptionsFlow:
         flow = config_flow.WeishauptOptionsFlow()
@@ -387,13 +387,15 @@ class ScriptedReads:
     """Answers each poll with the next scripted register values."""
 
     suspended = False
+    batch_size = 6
+    narrowed_keys: frozenset[str] = frozenset()
     pause_remaining = 0
 
     def __init__(self, replies: list[dict]) -> None:
         self.replies = list(replies)
         self.calls: list[set[str]] = []
 
-    async def read_parameters_with_status(self, params):
+    async def read_parameters_with_status(self, params, adapt_batch_size=True):
         keys = {param["key"] for param in params}
         self.calls.append(keys)
         reply = {key: value for key, value in self.replies.pop(0).items() if key in keys}

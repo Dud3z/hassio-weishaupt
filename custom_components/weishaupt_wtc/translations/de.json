@@ -345,6 +345,105 @@
             },
             "anfragen_pro_stunde": {
                 "name": "Anfragen pro Stunde"
+            },
+            "int_batch_size": {
+                "name": "Parameter pro Anfrage"
+            },
+            "int_poll_duration": {
+                "name": "Abfragezyklus-Dauer"
+            },
+            "wtc_geblaesedrehzahl": {
+                "name": "Gebläsedrehzahl"
+            },
+            "wtc_pumpe_intern_elektrische_leistung": {
+                "name": "Interne Pumpe elektrische Leistung"
+            },
+            "wtc_kessel_vorlauf_rohwert": {
+                "name": "Kessel-Vorlauf (Rohwert)"
+            },
+            "wtc_brenner_sollleistung": {
+                "name": "Brenner-Sollleistung"
+            },
+            "wtc_geblaese_ansteuerung": {
+                "name": "Gebläse-Ansteuersignal"
+            },
+            "wtc_brennertaktsperre_rohwert": {
+                "name": "Brennertaktsperre (Rohwert)"
+            },
+            "wtc_schaltdifferenz_heizbetrieb_rohwert": {
+                "name": "Schaltdifferenz Heizbetrieb (Rohwert)"
+            },
+            "wtc_brennerleistung_max_heizbetrieb_rohwert": {
+                "name": "Maximale Brennerleistung Heizbetrieb (Rohwert)"
+            },
+            "wtc_pumpenleistung_min_heizbetrieb": {
+                "name": "Minimale Pumpenleistung Heizbetrieb"
+            },
+            "wtc_pumpenleistung_max_heizbetrieb": {
+                "name": "Maximale Pumpenleistung Heizbetrieb"
+            },
+            "wtc_pumpenregelungsart_rohwert": {
+                "name": "Pumpenregelungsart (Rohwert)"
+            },
+            "wtc_vpt_max_volumenstrom_rohwert": {
+                "name": "Maximaler VPT-Volumenstrom (Rohwert)"
+            },
+            "wtc_waermemenge_gesamt_kumuliert": {
+                "name": "Wärmemenge gesamt (kumuliert)"
+            },
+            "wtc_waermemenge_heizen_kumuliert": {
+                "name": "Wärmemenge Heizbetrieb (kumuliert)"
+            },
+            "wtc_waermemenge_ww_kumuliert": {
+                "name": "Wärmemenge Warmwasser (kumuliert)"
+            },
+            "wtc_brennerstarts_gesamt": {
+                "name": "Brennerstarts gesamt"
+            },
+            "wtc_betriebsstunden_gesamt": {
+                "name": "Brennerbetriebsstunden gesamt"
+            },
+            "wtc_zeit_bis_wartung": {
+                "name": "Zeit bis Wartung"
+            },
+            "wtc_wartungsintervall": {
+                "name": "Wartungsintervall"
+            },
+            "sg_heizkurvensteilheit_hk1": {
+                "name": "Heizkurvensteilheit HK1"
+            },
+            "sg_heizkurve_parallelverschiebung_hk1": {
+                "name": "Heizkurve Parallelverschiebung HK1"
+            },
+            "sg_vorlaufsolltemperatur_heizgrenze_hk1": {
+                "name": "Vorlaufsolltemperatur Heizgrenze HK1"
+            },
+            "sg_frostschutz_aussentemperatur_hk1": {
+                "name": "Frostschutz Außentemperatur HK1"
+            },
+            "sg_aufheizoptimierung_hk1": {
+                "name": "Aufheizoptimierung HK1"
+            },
+            "sg_gebaeudebauweise_hk1": {
+                "name": "Gebäudebauweise HK1"
+            },
+            "sg_vorlaufsolltemperatur_minimal_hk1": {
+                "name": "Vorlaufsolltemperatur minimal HK1"
+            },
+            "sg_vorlaufsolltemperatur_maximal_hk1": {
+                "name": "Vorlaufsolltemperatur maximal HK1"
+            },
+            "sg_sowi_umschalttemperatur_hk1": {
+                "name": "So/Wi Umschalttemperatur HK1"
+            },
+            "sg_niveauanhebung_aussentemperatur_hk1": {
+                "name": "Niveauanhebung Außentemperatur HK1"
+            },
+            "sg_warmwasserprioritaet_hk1": {
+                "name": "Warmwasserpriorität HK1"
+            },
+            "sg_raumsolltemperatur_heizgrenze_hk1": {
+                "name": "Raumsolltemperatur Heizgrenze HK1"
             }
         },
         "button": {

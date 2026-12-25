@@ -2,11 +2,16 @@
 
 ## Unreleased
 
+- Merge: Include kraiz/hassio-weishaupt 0.3.3 to 0.4.3 (entries below), adapted as follows.
+  - The new sensors follow the update classes: live values every 30 s, counters and installer settings every 10 min. With the default entities they add about 140 requests per hour.
+  - Registers cut off when the adaptive batch size shrinks are read again on the next poll and keep their last value until then. A register the boiler does not support no longer shrinks the batch size again and again.
+  - A refresh requested while a poll is running waits for it instead of being skipped, so a value written by a select or switch is still read back right away.
+  - The cumulative energy sensors stay available while the device does not answer, so a restart during a pause does not reset the total. They also restore correctly when the entity shows another unit (e.g. MWh).
+  - The config flow falls back to `voluptuous` on Home Assistant versions without `probatio`.
 - Improvement: Pause all requests after the device fails to answer properly (empty reply, `CMD_ERROR` on every register, timeout or unreachable): 2, 4, 8, 16, then at most 30 minutes, reset by the first healthy reply. A failed request also ends the current poll instead of sending the remaining batches right away. Entities are unavailable during the pause and the next poll waits for it to end. Immediate retries have locked the WEM's JSON interface until a power cycle (findings by @jvejmelka in [weishaupt-wem-can-esphome](https://github.com/jvejmelka/weishaupt-wem-can-esphome)).
 - Improvement: Allow at most one write per minute (Betriebsart select, Warmwasser switch, Warmwasser-Push button). A write refused by this limit or during a pause sends nothing and shows an error in Home Assistant instead of failing silently.
 - Improvement: Read each register no more often than its update class in Weishaupt's register table (30 s, 60 s or 10 min), and do not read registers behind disabled entities. With the default entities and no expansion modules this lowers the requests to the device from about 1200 to about 670 per hour. A register written by a select or switch is read back right away.
 - Feature: A repair issue appears when the device has not answered for 30 minutes, listing the known causes (WEM Portal enabled, a second client, lock-up until power cycle); it clears itself on recovery.
-- Feature: *Configure* changes the scan interval after setup.
 - Feature: `Anlagendruck niedrig` problem sensor, on while the system pressure is below a threshold set under *Configure* (default 1.0 bar).
 - Feature: Diagnostic `Anfragen pro Stunde` sensor counting the requests sent to the device in the last hour, failed ones included.
 - Feature: Repair issues while the Systemgerät reports an error (with message type and error number), when its clock is more than 5 minutes off Home Assistant's time in two checks in a row (e.g. after the DST change or a power cut; the time is read every 10 minutes for this, even with the `Uhrzeit / Datum` entity disabled), and when the maintenance is due.
@@ -22,6 +27,45 @@
 - Feature: Download diagnostics with raw register values, detected modules and connection state; host and credentials are redacted.
 - Maintenance: Keep the coordinator in `entry.runtime_data`; remove the unsupported `platforms` key from `manifest.json` and add `issue_tracker`; remove the invalid `type` key from `hacs.json`; add a GitHub Actions workflow running the unit tests, hassfest and the HACS validation.
 - Fix: The test suite now also passes when all test modules run together (`python -m unittest discover -s tests`); the Home Assistant stand-ins live in one shared `tests/ha_stubs.py`.
+
+## 0.4.3 - 2026-12-20
+
+- Fix: Restore `TOTAL` as the state class for the three "Tageswärmemenge Vortag" energy sensors. This is valid for their `ENERGY` device class and allows their daily values to be recorded in long-term statistics. The cumulative `*_kumuliert` sensors remain unchanged for the Energy dashboard. Refs #31.
+
+## 0.4.2 - 2026-12-06
+
+- Fix: *Re-detect optional modules* reloads the integration once instead of twice. Renaming the entry no longer reloads it. Refs #29.
+- Fix: Device info sets `via_device_id` as a keyword argument instead of a dict item. Home Assistant 2027.12 stops accepting the dict form; the sensor, button, select and switch entities are affected. Refs #28.
+
+## 0.4.1 - 2026-11-26
+
+- Fix: Signed sensors no longer report a valid -1 (raw `0xFFFF` / `0xFFFFFFFF`) as unavailable. On the outdoor temperature sensor this left gaps in the history graph whenever the outdoor temperature was exactly -0.1 °C. Only the most negative value (`0x8000` / `0x80000000`) is treated as unavailable on signed sensors. Refs #27.
+
+## 0.4.0 - 2026-11-21
+
+- Feature: Add three cumulative energy sensors for the Energy dashboard: "Wärmemenge gesamt / Heizbetrieb / Warmwasser (kumuliert)" (kWh, `TOTAL_INCREASING`). Each one is built from its daily source ("Tageswärmemenge Vortag"): when the source value changes, the new day's value is added to a running total. The total is restored after restarts. The total starts at 0 at setup, and days when Home Assistant was off are not counted.
+- Change: The three "Tageswärmemenge Vortag" sensors use `MEASUREMENT` instead of `TOTAL`, since they show yesterday's value and are not running sums. Existing long-term statistics recorded as sums may need to be cleared.
+- Feature: Add 12 read-only WTC boiler and pump sensors: blower speed, burner target output, blower control signal, internal pump electrical power, min/max heating pump output, pump regulation mode, boiler flow temperature, burner anti-cycling lock, heating switching differential, maximum burner output in heating mode, and maximum VPT flow rate. Registers with unverified scaling are exposed as raw values. Thanks @ChristophKomenda (#24).
+- Feature: The poll interval can be changed after setup: *Configure* on the integration opens the scan interval (10–300 s). The entry reloads when it changes.
+- Feature: Add two diagnostic sensors on the Systemgerät device: "Parameters per request" (the current batch size, 1–6) and "Poll cycle duration" (ms). Both are disabled by default; enable them in the entity registry.
+- Change: The integration starts at 6 frames per CanApiJson request. If the device answers only the first K frames and returns error echoes for the rest, the batch size drops to K (minimum 1) and grows back by one after 10 clean polls. Optional-module detection does not adapt the batch size. Refs #15, #25.
+- Fix: A scheduled poll is skipped while the previous poll is still running, so slow polls no longer pile up.
+- Fix: The config flow uses `probatio` as its schema library, the one Home Assistant 2026.11 uses.
+
+## 0.3.4 - 2026-11-15
+
+- Feature: Add read-only "Heizkurvensteilheit HK1" (heating curve slope, `MI=02`, `MX=00`, `OX=0x254B`, `OS=02`, scale 0.1) and "Heizkurve Parallelverschiebung HK1" (heating curve parallel shift, `OX=0x25AD`, signed, scale 0.1, unit K) sensors. Both were checked against the boiler controller settings on a WTC-GW 15-B. Negative parallel-shift values are decoded but not yet verified on hardware. Thanks @ChristophKomenda (#21).
+- Feature: Add ten read-only HK1 settings, all validated on a WTC-GW 15-B: "Vorlaufsolltemperatur Heizgrenze" (`0x25C7`), "Frostschutz Außentemperatur" (`0x2554`), "Aufheizoptimierung" (`0x25A3`), "Gebäudebauweise" (`0x256E`), "Vorlaufsolltemperatur minimal" (`0x251B`), "Vorlaufsolltemperatur maximal" (`0x251C`), "So/Wi Umschalttemperatur" (`0x257B`), "Niveauanhebung Außentemperatur" (`0x2581`), "Warmwasserpriorität" (`0x2537`) and "Raumsolltemperatur Heizgrenze" (`0x257C`). Thanks @ChristophKomenda (#22).
+- Change: Some CanApiJson objects answer with a 2-byte value to a 1-byte request. The three affected sensors (`0x251B`, `0x251C`, `0x257B`) now send `VS=1` and expect `VS=2`. The new `request_vs` field on sensor definitions only applies to these overrides; the reply check is skipped for all other sensors.
+- Behaviour: "Niveauanhebung Außentemperatur HK1" (`0x2581`) reports the "Off" setting (raw −200, −20.0 °C) as unavailable instead of −20 °C.
+- Behaviour: The value labels for "Warmwasserpriorität HK1" (`0x2537`) and "Raumsolltemperatur Heizgrenze HK1" (`0x257C`) list only the states observed on the reference installation (`0 = Vorrang`, `1 = Ein`). Other raw values show as "Unknown (n)".
+- All new sensors are read-only and in the Systemgerät (SG) device group. No write requests are sent.
+- Note: The new HK1 sensors have been verified on one WTC-GW 15-B only. Other boilers and firmware versions are unverified.
+
+## 0.3.3 - 2026-11-07
+
+- Feature: Add "Brennerstarts gesamt" (burner starts) and "Brennerbetriebsstunden gesamt" (burner operating hours) sensors from the CanApiJson counters `MI=09`, `MX=01`, `OX=0x2920` and `OX=0x2921` (raw values, unscaled). Requested in #20.
+- Feature: Add "Zeit bis Wartung" (`OX=0x2641`) and "Wartungsintervall" (`OX=0x2642`) diagnostic sensors (`MI=09`, `MX=01`, `VS=2`, unit h). Disabled by default; enable them in the entity registry. Addresses confirmed in [JS-DE-Tech/hacs-weishaupt-lan](https://github.com/JS-DE-Tech/hacs-weishaupt-lan).
 
 ## 0.3.2 - 2026-11-01
 
@@ -109,7 +153,6 @@
 ## 0.0.5 - 2026-02-27
 
 - Fix: create parent device so `via_device` references are valid and avoid registry warnings.
-
 
 ## 0.0.4 - 2026-02-27
 
